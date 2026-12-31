@@ -1,0 +1,413 @@
+# ThinkPad T440 - Debian 13 desktop setup
+
+A safe setup script for a fresh **Debian 13 (trixie) amd64** install on a
+ThinkPad T440 (i5-4300U, Intel HD 4400, 12 GB RAM, 500 GB SSD).
+
+It builds the same desktop you had in the NixOS configuration
+(`nixos-t440-rice`): **sxwm**, **sxbar**, **st**, **xclock**, **picom**,
+the **Plan 9 cursor**, the **Neko cat**, Go Mono font, Unix-art wallpapers,
+a `greetd` + `tuigreet` login screen, an 8 GB disk swap, zram, TLP,
+thermald, PipeWire with the ESI U22 XT rules, and the realtime kernel.
+
+## What it does not do
+
+- It **never partitions, formats, or wipes a disk**. Make the partitions in
+  the Debian installer yourself.
+- It does **not** encrypt anything. Fresh install: single system, no
+  encryption, **8 GB swap** in the installer.
+- It does not change boot entries or the bootloader. It only adds kernel
+  parameters to `/etc/default/grub` and runs `update-grub`.
+- If disk swap is smaller than 8 GiB, it creates a `/swapfile` (only when
+  there is enough free space). It never touches partitions.
+
+## Before you start
+
+1. Install Debian 13 amd64 (standard install). In the installer:
+   - single system, no encryption
+   - create your normal user (with sudo)
+   - set **8 GB swap**
+   - do not select a desktop task (this script installs the X11 base)
+2. Log in to the text console and make sure the network works
+   (`ping -c1 deb.debian.org`).
+3. Copy this folder to the laptop, for example `~/t440-setup`.
+4. Read the steps below, then run the script.
+
+## Quick start
+
+```sh
+cd ~/t440-setup
+sudo ./setup-t440.sh --dry-run   # show the plan, change nothing
+sudo ./setup-t440.sh             # install everything
+sudo reboot
+```
+
+After the reboot you see the **tuigreet** text login on VT 7 (also on the
+screen after boot). Log in -> sxwm starts. To check the result later:
+
+```sh
+sudo ./setup-t440.sh --check
+```
+
+All output is also saved in `/var/log/setup-t440.log`.
+
+## What the script does, step by step
+
+### Step 1 - Enable non-free APT components
+
+Adds `contrib non-free non-free-firmware` to the Debian APT sources, in both
+formats: `/etc/apt/sources.list` and DEB822 `.sources` files (the Debian 13
+default is DEB822). This is needed for `intel-microcode` and the firmware
+packages. Then it runs `apt-get update`.
+
+Source: Debian Wiki "SourcesList" and "Firmware".
+
+### Step 2 - Install packages
+
+- **X11 base**: `xserver-xorg-core`, `xserver-xorg-input-libinput`, `xinit`,
+  `xauth`, `x11-xserver-utils`, `x11-utils`, `x11-apps` (gives `xclock`),
+  `xwallpaper`, `xdotool`, `picom`, `suckless-tools` (gives `dmenu`,
+  `dmenu_run`, `dmenu_path`), `fonts-go` (Go Mono), `fonts-liberation`,
+  `fonts-dejavu-core`, `fontconfig`, `dbus-user-session`.
+- **Build tools**: `build-essential`, `git`, `pkg-config`, and the X11
+  development headers for sxwm, sxbar and st.
+- **Login**: `greetd` and `tuigreet`.
+- **Audio**: `pipewire`, `pipewire-alsa`, `pipewire-pulse`, `pipewire-jack`,
+  `wireplumber`, `alsa-utils`, `pavucontrol`, `qpwgraph`, `rtkit`, `rt-tests`.
+- **Music tools**: `ardour`, `hydrogen`, `audacity`, `calf-plugins`,
+  `lsp-plugins`, `x42-plugins`, `zam-plugins`.
+- **Laptop**: `tlp`, `thermald`, `zram-tools`, `smartmontools`.
+- **Kernel**: `linux-image-rt-amd64` (the realtime kernel).
+
+On Debian 13, `dmenu` is a virtual package. The real package is
+`suckless-tools`; the script installs that.
+
+#### Hardware detection
+
+The script reads `/proc/cpuinfo`, `/sys/bus/pci/devices` and
+`/sys/class/power_supply` and then installs the right packages:
+
+| Hardware | Package(s) |
+| --- | --- |
+| Intel CPU (this T440) | `intel-microcode` |
+| AMD CPU | `amd64-microcode` |
+| Intel GPU (HD 4400) | `xserver-xorg-video-intel`, `i965-va-driver`, `vainfo` |
+| AMD GPU | `xserver-xorg-video-amdgpu`, `firmware-amd-graphics` |
+| NVIDIA GPU | `xserver-xorg-video-nouveau` + warning (proprietary driver is not automatic) |
+| Intel Wi-Fi / Bluetooth (7260) | `firmware-iwlwifi` |
+| Realtek / Atheros / Broadcom / MediaTek Wi-Fi | the matching `firmware-*` package |
+| Laptop battery | TLP + thermald |
+| SSD root disk | `fstrim.timer` (weekly TRIM) |
+
+`firmware-misc-nonfree` is always installed (from the NixOS
+`enableRedistributableFirmware` setting).
+
+Source: NixOS `system/foundation.nix` in `nixos-t440-rice` and Debian
+package pages on packages.debian.org (trixie).
+
+### Step 3 - Build sxwm, sxbar and st from pinned sources
+
+Debian 13 has no `sxwm`, `sxbar`, or custom `st` package. The script clones
+the exact commits and builds them into `/usr/local`:
+
+| Program | Repository | Commit |
+| --- | --- | --- |
+| sxwm | github.com/uint23/sxwm | `f121814d4aaf084f634a0fc1438a69649582a461` |
+| sxbar | github.com/uint23/sxbar | `2fe788d4953da799660b87c6b1b8698e226b6d95` |
+| st | git.suckless.org/st | `fdaadd5b1e1bc900769b3c38031c0a658e5cd4da` |
+
+For st the script uses [`files/st/config.h`](files/st/config.h): the Go Mono
+font and the T440 colour palette. The source stays in
+`/usr/local/src/t440-setup/` so you can change the config and run
+`make && sudo make install` again.
+
+Source: README and Makefiles of the three projects.
+
+### Step 4 - Plan 9 cursor and Neko
+
+- **Plan 9 cursor**: cloned from
+  `github.com/wintermute-cell/xcursor-plan9` at commit
+  `e0a605c16aff63f8eb958a8415441bf82de09245` and installed to
+  `/usr/share/icons/plan9/` (with `cursors/`, `cursor.theme`,
+  `index.theme` at the top, as the repository's `default.nix` does).
+  The README of that repository does not give the right install path.
+- **Neko**: prebuilt Linux binary **v0.1.46** from
+  `github.com/crgimenes/neko`, installed to `/usr/local/bin/neko`.
+  The SHA-256 checksum is checked before install. A prebuilt binary is used
+  because the source needs Go 1.27.5 while Debian 13 has Go 1.24.
+  Note: Neko is a **separate animated program**, not part of the cursor
+  theme. Its config is `~/.config/neko/init.filo` (quiet, mouse clicks pass
+  through, scale 2, speed 2).
+
+### Step 5 and 6 - Configuration files
+
+System files:
+
+| Installed path | Source (this repo) |
+| --- | --- |
+| `/usr/local/bin/sxwm-session` | `files/system/sxwm-session` |
+| `/usr/local/bin/xclock-place` | `files/system/xclock-place` |
+| `/usr/local/bin/t440-menu` | `files/system/t440-menu` |
+| `/usr/local/bin/audio-safe` | `files/system/audio-safe` |
+| `/usr/share/xsessions/sxwm.desktop` | `files/system/sxwm.desktop` |
+| `/etc/greetd/config.toml` | `files/system/greetd.toml` |
+| `/etc/pipewire/pipewire.conf.d/92-t440.conf` | `files/system/92-t440.conf` |
+| `/etc/wireplumber/wireplumber.conf.d/51-esi-u22xt-default.conf` | `files/system/51-esi-u22xt-default.conf` |
+| `/etc/wireplumber/wireplumber.conf.d/52-esi-u22xt-no-suspend.conf` | `files/system/52-esi-u22xt-no-suspend.conf` |
+| `/etc/security/limits.d/95-audio.conf` | `files/system/95-audio-limits.conf` |
+| `/etc/default/t440-audio` | `files/system/t440-audio` |
+| `/etc/tlp.d/50-t440.conf` | `files/system/50-t440-tlp.conf` |
+| `/etc/sysctl.d/99-t440.conf` | `files/system/99-t440-sysctl.conf` |
+| `/etc/default/zramswap` | `files/system/zramswap` |
+| `/etc/NetworkManager/conf.d/50-t440-wifi-powersave.conf` | `files/system/50-t440-wifi-powersave.conf` |
+| `/usr/local/share/sxbarc` | `files/config/sxbarc` |
+
+User files (for the user who ran `sudo`):
+
+| Installed path | Source (this repo) |
+| --- | --- |
+| `~/.config/sxwmrc` | `files/config/sxwmrc` |
+| `~/.config/sxbarc` -> symlink to `/usr/local/share/sxbarc` | `files/config/sxbarc` |
+| `~/.config/picom.conf` | `files/config/picom.conf` |
+| `~/.config/neko/init.filo` | `files/config/neko-init.filo` |
+| `~/.config/rice/audio.env` | `files/config/audio.env` |
+| `~/.Xresources` | `files/config/Xresources` |
+| `~/.xinitrc` | `files/system/xinitrc` |
+| `~/Pictures/Wallpapers/*.png` | `files/wallpapers/` |
+
+Every file that is overwritten is first backed up to
+`/var/backups/setup-t440/<date>/...`.
+
+Why these files exist:
+
+- **`sxwm-session`** starts the desktop: X resources (Plan 9 cursor), keyboard
+  repeat, wallpaper (`xwallpaper`), picom, `sxbar`, `xclock-place`, `neko`,
+  then `exec sxwm`.
+- **`xclock-place`** starts `xclock` and moves it to the **top-right corner**.
+  sxwm centres every new floating window, so `-geometry` alone is not enough.
+  It waits for the `XClock` window, then uses `xdotool windowmove`.
+- **`sxwmrc`** is based on the pinned `default_sxwmrc`, with the palette from
+  the old dotfiles (`#171717 #5f6058 #717394 #ead5d2 #fffde0`) and:
+  - `should_float` includes `xclock`, `XClock`, `Neko`, `pcmanfm`, `nsxiv`
+  - `Super+Return` -> `st`
+  - `Super+P` -> `t440-menu` (the application menu)
+  - volume keys -> `wpctl` (PipeWire)
+- **`sxbarc`** uses Go Mono, the same palette, and modules: clock, date,
+  battery (`BAT0`), volume (`wpctl`), CPU, memory, and workspaces.
+  sxbar reads its config from the build-time path `/usr/local/share/sxbarc`,
+  so `~/.config/sxbarc` is a symlink to that file.
+- **`picom.conf`** uses `backend = "xrender"` with shadows only (no blur):
+  stable and light on the HD 4400.
+- **`greetd.toml`** runs tuigreet on VT 7 with `/usr/share/xsessions`; the
+  session `sxwm.desktop` runs `sxwm-session`.
+- **PipeWire / WirePlumber**: 48 kHz only, quantum 512 (about 10.7 ms),
+  max-quantum 1024. The ESI U22 XT becomes the default sink and never
+  suspends when idle. Limits for the `audio` group: rtprio 95, memlock
+  unlimited, nice -11.
+- **TLP**: schedutil governor, balance_performance on AC,
+  balance_power on battery, Wi-Fi power saving off, USB autosuspend off,
+  charge thresholds 75/80 on BAT0 and BAT1.
+- **sysctl**: swappiness 100, page-cluster 0, dirty writeback 15 s,
+  nmi_watchdog 0, SysRq on.
+- **zram**: 25% of RAM, lz4, priority 100 (before the disk swap).
+- **NetworkManager**: Wi-Fi power saving off (same value as TLP).
+
+Sources: `nixos-t440-rice` (`system/audio.nix`, `system/power.nix`,
+`system/foundation.nix`), sxwm `default_sxwmrc` and `parser.c`, sxbar
+`default_sxbarc` and `src/parser.c`, Neko `neko_init-sample.filo`,
+greetd default `config.toml`, tuigreet 0.9.1 `--help`.
+
+### Step 7 - Boot parameters and the realtime kernel
+
+Adds these kernel parameters to `GRUB_CMDLINE_LINUX_DEFAULT`:
+
+- `threadirqs` - threaded interrupt handlers (from the NixOS config)
+- `snd_hda_intel.power_save=0` - stop the HDA codec sleep/wake clicks
+- `mem_sleep_default=deep` - use deep suspend (from the NixOS config)
+
+`preempt=full` from the NixOS config is not added: the Debian realtime kernel
+is already fully preemptible.
+
+The script then runs `update-grub`, finds the `*-rt-amd64` entry inside the
+GRUB "Advanced options" submenu, and makes it the default with
+`GRUB_DEFAULT="<submenu>><entry>"`. The normal kernel stays installed in that
+menu as a fallback. If the entry cannot be found, the script prints a warning
+and you can pick the realtime kernel at boot with "Advanced options".
+On a second run the script checks `GRUB_DEFAULT` first. If it already points
+to the realtime kernel, it does not change the file or run `update-grub` again.
+It picks the first realtime entry in the menu (the newest kernel).
+
+### Step 8 - Swap
+
+Goal: 8 GiB of disk swap, in addition to zram.
+
+- If disk swap (zram not counted) is already 8 GiB or more: nothing to do.
+- If it is smaller: the script creates `/swapfile` with the missing size,
+  turns it on, and adds it to `/etc/fstab`. This needs enough free space
+  plus 2 GiB headroom. If there is not enough space, the script warns and
+  changes nothing. In that case, reinstall Debian and set 8 GB swap in the
+  installer (the safe way).
+- If `/swapfile` already exists but is not active, the script turns it on,
+  adds it to `/etc/fstab` if that line is missing, and counts the disk swap
+  again. It never resizes or deletes an existing `/swapfile`.
+- Swap counting reads `swapon --show` and skips zram devices.
+- Hibernation is not configured on purpose: a failed resume is a common way
+  to lose a working system.
+
+### Step 9 - Services
+
+Enables `greetd`, `tlp`, `thermald`, `zramswap`, `rtkit-daemon`, and
+`fstrim.timer` (SSD only). Adds your user to the `audio` group. Applies
+`sysctl --system`. Adds `LIBVA_DRIVER_NAME=i965` to `/etc/environment` on
+Intel graphics (Haswell needs i965, not iHD). If `/etc/environment` is
+missing, the script creates it.
+
+## Using the desktop
+
+- `Super+Return` - terminal (`st`)
+- `Super+P` - application menu
+- `Super+j` / `Super+k` - focus next / previous window
+- `Super+1..9` - switch workspace; `Super+Shift+1..9` - move window there
+- `Super+Space` - toggle floating; `Super+Shift+F` - fullscreen; `Super+m` - monocle layout
+- `Super+Shift+Q` - close window; `Super+Shift+E` - leave sxwm
+- `Super+r` - reload `~/.config/sxwmrc`
+- Volume keys - `wpctl` on the default sink (the ESI U22 XT when plugged in)
+- The full binding list is in [`files/config/sxwmrc`](files/config/sxwmrc).
+
+Audio:
+
+- `audio-safe` - switch to the larger safe buffer (1024 frames).
+- `audio-safe studio` - go back to the 512-frame default.
+- `pw-top` - see PipeWire buffers and xruns.
+
+Power:
+
+- TLP starts charging at 75% and stops at 80% on BAT0 and BAT1. If the T440
+  has only one battery, remove the two BAT1 lines from
+  `/etc/tlp.d/50-t440.conf`.
+- With the realtime kernel, battery life can be a little shorter. Check
+  `uname -r` after reboot: it must end in `-rt-amd64`.
+
+## Changing things later
+
+The script and configs are normal files. Edit and re-run `--check`.
+
+- Desktop keys/floats: edit `~/.config/sxwmrc`, press `Super+r`.
+- Bar: edit `~/.config/sxbarc` (same file as `/usr/local/share/sxbarc`),
+  then restart `sxbar`.
+- Compositor: edit `~/.config/picom.conf`, then `pkill picom` and restart it
+  (or log in again).
+- Neko: edit `~/.config/neko/init.filo`.
+- Wallpaper: put a new `.png` in `~/Pictures/Wallpapers/` and change `WALL`
+  in `/usr/local/bin/sxwm-session`.
+- st font/colours: edit `files/st/config.h`, copy it to
+  `/usr/local/src/t440-setup/st/config.h`, then
+  `make -C /usr/local/src/t440-setup/st && sudo make -C /usr/local/src/t440-setup/st install`.
+- Audio buffer: edit `~/.config/rice/audio.env` (studio/safe values).
+- Pinned program versions: change the `*_COMMIT` values at the top of
+  `setup-t440.sh`.
+
+## Re-running the script
+
+The script is safe to run again: it backs up files, rewrites configs,
+re-installs packages, and checks swap/GRUB without duplicating lines.
+The GRUB kernel parameters are not duplicated (the script checks each word).
+
+## Undo / recovery
+
+- **Backups**: `/var/backups/setup-t440/<date>/` holds every replaced file
+  with its full path (for example
+  `/var/backups/setup-t440/<date>/etc/greetd/config.toml`).
+- **Remove the swap file**: `sudo swapoff /swapfile && sudo rm /swapfile`,
+  then remove the `/swapfile` line from `/etc/fstab`.
+- **Normal kernel again**: at boot choose "Advanced options for Debian
+  GNU/Linux" and the normal kernel. Or edit `/etc/default/grub` and set
+  `GRUB_DEFAULT=0`, then `sudo update-grub`.
+- **No greetd**: `sudo systemctl disable greetd`, then `sudo systemctl start
+  getty@tty1` (or reboot). Then `startx` uses `~/.xinitrc` -> `sxwm-session`.
+- **Text rescue**: press `Ctrl+Alt+F2` for a text login, or add
+  `init=/bin/sh` in the GRUB editor.
+
+## About the "xt" menu
+
+You wrote that some unixporn sxwm setups show a menu called **xt**. I could
+not find any X11 menu program named `xt` in Debian 13 or in the sxwm
+sources; web search was down at the time. The GitHub project `OlliV/xt` is a
+terminal, not a menu. sxwm's own default launcher is **dmenu_run**.
+
+So the menu here is **Debian dmenu** (`suckless-tools`) behind the small
+wrapper `/usr/local/bin/t440-menu`, with Go Mono and the desktop colours.
+To use another program later, change one line in `~/.config/sxwmrc`:
+
+```
+bind : mod + p : "t440-menu"
+```
+
+If you find the exact "xt" program, send me the link and I can add it.
+
+## Debian 13 or Devuan?
+
+Stay with **Debian 13**. The NixOS setup you had (greetd, TLP, thermald,
+PipeWire, logind, systemd timers) is easiest on Debian. Devuan 6 exists
+(released November 2025, supported to June 2030) and removes systemd, but
+then logind, greetd integration, TLP power events and the user services for
+PipeWire need extra work. This script is for Debian with systemd anyway.
+Devuan is only worth it if you specifically want no systemd.
+
+## Licences and sources
+
+- **Plan 9 cursor theme** (`wintermute-cell/xcursor-plan9`): the repository
+  has **no licence file**. The script clones it from GitHub at install time
+  and does not redistribute the files here. Treat it as unlicensed and do
+  not publish copies.
+- **Neko** (`crgimenes/neko`): BSD-2-Clause.
+- **sxwm** and **sxbar** (`uint23`): GPL-3.0.
+- **st** (suckless): MIT/X11. `files/st/config.h` is derived from its
+  `config.def.h`.
+- **Go Mono** (`fonts-go`): Go font licence (BSD-style).
+- **Debian packages**: their own licences.
+- **Wallpapers** in `files/wallpapers/`: made for this setup (AI-generated
+  art in Unix style), free to use.
+- **NixOS T440 rice**: your own repository
+  `github.com/pcpdarius22-jpg/nixos-t440-rice` - source for hardware, audio,
+  power and tuning values.
+
+Guides followed: the upstream READMEs (`sxwm`, `sxbar`, `st`, `xcursor-plan9`,
+`neko`), Debian package pages for trixie, the xcursor-plan9 `default.nix`,
+and the NixOS modules in your rice.
+
+## What I verified and what I could not verify
+
+Verified here (in the build environment, not on the laptop):
+
+- `bash -n` and `shellcheck` (v0.12.0) pass with no warnings on
+  `setup-t440.sh`, and `sh -n` / `shellcheck -s sh` pass on all shell
+  scripts in `files/system/`.
+- Every Debian package name in the script was checked on
+  packages.debian.org for **trixie**. This found that `dmenu` is only a
+  virtual package in trixie, so the script installs `suckless-tools`
+  (provider of `/usr/bin/dmenu`, `dmenu_run`, `dmenu_path`).
+- The Debian `dmenu_run` from `suckless-tools` 48-1+b1 was extracted and
+  read: it passes `"$@"` to `dmenu`, so `t440-menu` options work.
+- Debian `greetd` 0.10.3-4, `tuigreet` 0.9.1-5, `fonts-go`, `picom` 12.5-1
+  packages were extracted and checked; tuigreet `--help` confirms the flags
+  used; greetd's `postinst` creates the `_greetd` user; `firmware-iwlwifi`
+  contains the Intel Bluetooth firmware.
+- `sxbar` build path `/usr/local/share/sxbarc` was read from its Makefile.
+- `sxwm` parsing rules for `should_float` and key bindings were read from
+  `parser.c`; the config follows the pinned `default_sxwmrc`.
+- The Perl edit for `/etc/default/grub` was run twice on a sample file: the
+  parameters are added once and not duplicated.
+- The awk search for the `-rt-amd64` GRUB entry was tested on a sample
+  `grub.cfg`: it returns `1>2` for the realtime entry in the example.
+
+Not verified here:
+
+- The script was **not** run on a real Debian 13 laptop (this environment is
+  not Debian 13 and has no root). It has not installed a package, built
+  sxwm/sxbar/st, or booted the desktop.
+- The desktop, login screen, xclock corner position, Neko, picom, the
+  cursor, audio, suspend and the GRUB boot after reboot were **not** seen
+  running. Please run `sudo ./setup-t440.sh --check` after the first boot
+  and look at the result.
+- The third-party source downloads (sxwm, sxbar, st, Plan 9 cursor, Neko)
+  will be fetched at install time and need network access.

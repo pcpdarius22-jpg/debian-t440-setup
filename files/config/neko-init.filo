@@ -1,0 +1,10 @@
+;;; Neko configuration (Filo format).
+;;; Installed to ~/.config/neko/init.filo.
+;;; Neko is a cat that chases the mouse pointer on the desktop.
+
+(do
+  (set Speed 2.0)             ;; movement speed of the cat
+  (set Scale 2.0)             ;; on-screen scale of the cat
+  (set Quiet #t)              ;; #t disables sound
+  (set MousePassthrough #t)   ;; #t lets clicks pass through the window
+  (set SpriteSheet ""))       ;; empty uses the built-in cat

@@ -1,0 +1,40 @@
+#!/bin/sh
+# sxwm-session - starts the sxwm desktop.
+# Used by greetd/tuigreet (from /usr/share/xsessions/sxwm.desktop) and by
+# startx as a fallback from the text console.
+
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CURRENT_DESKTOP=sxwm
+export XCURSOR_THEME=plan9
+export XCURSOR_SIZE=24
+export LIBVA_DRIVER_NAME=i965
+
+# X resources: Plan 9 cursor, font rendering, DPI.
+if [ -f "$HOME/.Xresources" ]; then
+  xrdb -merge "$HOME/.Xresources"
+fi
+
+# Keyboard repeat, and no screen blanking (the session stays on screen).
+xset r rate 200 35
+xset s off
+xset -dpms
+
+# Wallpaper.
+WALL="$HOME/Pictures/Wallpapers/unix-thinkpad-cat.png"
+if [ -f "$WALL" ]; then
+  xwallpaper --zoom "$WALL"
+fi
+
+# Compositor: shadows only, light on the Intel HD 4400.
+picom --config "$HOME/.config/picom.conf" --daemon
+
+# Status bar at the bottom of the screen.
+sxbar &
+
+# Clock in the top-right corner (sxwm centres it, the helper moves it).
+xclock-place &
+
+# Neko, the cat that chases the pointer.
+neko &
+
+exec sxwm

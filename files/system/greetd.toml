@@ -1,0 +1,8 @@
+# greetd configuration: text login screen (tuigreet) on VT 7.
+# After login, tuigreet starts the sxwm session from /usr/share/xsessions/sxwm.desktop.
+[terminal]
+vt = 7
+
+[default_session]
+command = "tuigreet --time --remember --remember-session --asterisks --greeting 'ThinkPad T440' --xsessions /usr/share/xsessions"
+user = "_greetd"

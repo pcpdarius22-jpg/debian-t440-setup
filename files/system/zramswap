@@ -1,0 +1,5 @@
+# zram-tools configuration: compressed RAM swap before the disk swap.
+# 25% of RAM (about 3 GB on this 12 GB laptop), higher priority than the disk.
+ALGO=lz4
+PERCENT=25
+PRIORITY=100

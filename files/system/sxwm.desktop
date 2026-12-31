@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=sxwm
+Comment=Simple X11 window manager (sxwm + sxbar + st)
+Exec=sxwm-session
+TryExec=sxwm-session

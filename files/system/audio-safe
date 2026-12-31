@@ -1,0 +1,35 @@
+#!/bin/sh
+# audio-safe [safe|studio] - change the PipeWire buffer size while the system runs.
+# It changes nothing on disk. A reboot or `audio-safe studio` puts the default back.
+#
+#   audio-safe          use the safe quantum (1024 frames, about 21.3 ms)
+#   audio-safe studio   clear the override: back to the studio quantum (512 frames)
+
+set -u
+
+studio=512
+safe=1024
+if [ -r /etc/default/t440-audio ]; then
+  # shellcheck source=/dev/null
+  . /etc/default/t440-audio
+fi
+
+case "${1:-safe}" in
+  safe)   frames="$safe" ;;
+  studio) frames=0 ;;
+  *)
+    echo "usage: audio-safe [safe|studio]" >&2
+    exit 2
+    ;;
+esac
+
+if ! pw-metadata -n settings 0 clock.force-quantum "$frames" >/dev/null; then
+  echo "audio-safe: cannot talk to PipeWire. Is the audio session running?" >&2
+  exit 1
+fi
+
+if [ "$frames" -eq 0 ]; then
+  echo "PipeWire uses the configured buffer size again ($studio frames)."
+else
+  echo "PipeWire buffer is now $frames frames."
+fi

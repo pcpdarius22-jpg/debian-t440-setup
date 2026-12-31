@@ -1,0 +1,11 @@
+! X resources for the T440 session.
+! The cursor theme is Plan 9 (installed to /usr/share/icons/plan9).
+Xcursor.theme: plan9
+Xcursor.size: 24
+
+! Font rendering defaults for Xft programs (dmenu, xclock, sxbar).
+Xft.antialias: true
+Xft.hinting: true
+Xft.hintstyle: hintslight
+Xft.rgba: rgb
+Xft.dpi: 96

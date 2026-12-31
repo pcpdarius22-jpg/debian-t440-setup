@@ -1,0 +1,7 @@
+#!/bin/sh
+# t440-menu - application menu, bound to Super+P in sxwm.
+# It is Debian dmenu with the same colours and font as the rest of the desktop.
+# If you later find another menu program (for example "xt"), change the bind line
+# in ~/.config/sxwmrc to run that program instead.
+exec dmenu_run -fn 'Go Mono:pixelsize=13' \
+  -nb '#171717' -nf '#fffde0' -sb '#717394' -sf '#fffde0' "$@"

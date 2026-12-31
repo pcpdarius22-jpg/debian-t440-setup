@@ -1,0 +1,33 @@
+#!/bin/sh
+# xclock-place - start xclock and put it in the top-right corner.
+# sxwm centres every new floating window, so the window is moved after it maps.
+
+set -u
+
+margin=12
+
+xclock -analog -update 1 -geometry 120x120 \
+  -bg '#171717' -fg '#fffde0' -hd '#fffde0' -hl '#ead5d2' &
+
+# Wait for the window (up to 10 seconds).
+wid=""
+i=0
+while [ "$i" -lt 50 ]; do
+  wid=$(xdotool search --onlyvisible --class XClock 2>/dev/null | head -n 1)
+  [ -n "$wid" ] && break
+  sleep 0.2
+  i=$((i + 1))
+done
+[ -z "$wid" ] && exit 0
+
+# Let sxwm finish mapping and centring the window first.
+sleep 0.6
+
+# Screen width, then window width (the second eval overwrites WIDTH).
+eval "$(xdotool getdisplaygeometry --shell)"
+screen_w=$WIDTH
+eval "$(xdotool getwindowgeometry --shell "$wid")"
+
+win_x=$((screen_w - WIDTH - margin))
+[ "$win_x" -lt 0 ] && win_x=0
+xdotool windowmove "$wid" "$win_x" "$margin"
