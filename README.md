@@ -71,7 +71,9 @@ Source: Debian Wiki "SourcesList" and "Firmware".
 - **Build tools**: `build-essential`, `git`, `pkg-config`, and the X11
   development headers for sxwm, sxbar and st.
 - **Login**: `greetd` and `tuigreet`.
-- **Audio**: `pipewire`, `pipewire-alsa`, `pipewire-pulse`, `pipewire-jack`,
+- **Audio**: `pipewire-audio` (the Debian metapackage: `wireplumber`,
+  `pipewire-alsa`, `pipewire-pulse` and `libspa-0.2-bluetooth` for Bluetooth
+  audio), `pipewire`, `pipewire-alsa`, `pipewire-pulse`, `pipewire-jack`,
   `wireplumber`, `alsa-utils`, `pavucontrol`, `qpwgraph`, `rtkit`, `rt-tests`.
 - **Music tools**: `ardour`, `hydrogen`, `audacity`, `calf-plugins`,
   `lsp-plugins`, `x42-plugins`, `zam-plugins`.
@@ -80,6 +82,13 @@ Source: Debian Wiki "SourcesList" and "Firmware".
 
 On Debian 13, `dmenu` is a virtual package. The real package is
 `suckless-tools`; the script installs that.
+
+If the one big `apt-get install` command fails, the script tries each
+package on its own and prints the names of the packages that failed. The
+other steps still run, and `--check` names the missing packages at the end.
+
+Source for `pipewire-audio`: Debian Wiki "PipeWire" (recommended metapackage
+on Debian 12 and newer; it also removes PulseAudio to avoid conflicts).
 
 #### Hardware detection
 
@@ -246,6 +255,12 @@ Goal: 8 GiB of disk swap, in addition to zram.
   plus 2 GiB headroom. If there is not enough space, the script warns and
   changes nothing. In that case, reinstall Debian and set 8 GB swap in the
   installer (the safe way).
+- The swap file is made with `fallocate` first, because it is fast. On some
+  file systems the kernel then refuses to use the file (`swapon` reports
+  holes in it). If that happens, the script deletes the file and makes it
+  again with `dd` and `/dev/zero` (slow but safe). If the file still cannot
+  be turned on, the script deletes it, warns, and changes nothing else.
+  Source: Debian Wiki "Swap" and `swapon(8)`.
 - If `/swapfile` already exists but is not active, the script turns it on,
   adds it to `/etc/fstab` if that line is missing, and counts the disk swap
   again. It never resizes or deletes an existing `/swapfile`.
@@ -260,6 +275,10 @@ Enables `greetd`, `tlp`, `thermald`, `zramswap`, `rtkit-daemon`, and
 `sysctl --system`. Adds `LIBVA_DRIVER_NAME=i965` to `/etc/environment` on
 Intel graphics (Haswell needs i965, not iHD). If `/etc/environment` is
 missing, the script creates it.
+
+`--check` tests that `tlp`, `thermald` and `zramswap` are enabled and
+active. It does not test `greetd` yet, because `greetd` starts after the
+first reboot.
 
 ## Using the desktop
 
@@ -398,7 +417,9 @@ so a few **test-only helpers** (not in this project) were used inside it:
 - a `grub-probe` shim, so `grub-mkconfig` could write a real
   `/boot/grub/grub.cfg` with both kernels (normal and realtime).
 
-Results on the final script, in a clean Debian 13 root filesystem:
+Results on the script at commit `df85cf0` (the chroot was not set up again
+for the small changes after it: `pipewire-audio`, the `dd` fallback for the
+swap file, the one-by-one package retry, and the active-service checks):
 
 - `--dry-run`: shows the full plan and the detected hardware, changes nothing.
 - Install run from a fresh root filesystem: exit 0, "All checks passed."
@@ -416,6 +437,14 @@ Results on the final script, in a clean Debian 13 root filesystem:
   swap is reported; a failed `swapon` is reported and nothing changes.
 - `bash -n` and `shellcheck` 0.12.0 pass on `setup-t440.sh`; `sh -n` and
   `shellcheck -s sh` pass on the scripts in `files/system/`.
+- `pipewire-audio` was checked on packages.debian.org for **trixie**
+  (version 1.4.2-1). It depends on `libspa-0.2-bluetooth`, `pipewire-alsa`,
+  `pipewire-pulse` and `wireplumber`, and conflicts with `pulseaudio`.
+- After the last edits, `bash -n` and `shellcheck` pass again. The swap
+  file fallback was tested in plain bash with fake `fallocate`, `dd`,
+  `mkswap` and `swapon`: fallocate works; fallocate file refused, then dd
+  works; fallocate file refused and dd refused, then the file is removed
+  and nothing else changes.
 - Package names were checked on packages.debian.org for **trixie** (this
   found that `dmenu` is virtual, so the script uses `suckless-tools`).
   `dmenu_run`, greetd, tuigreet, fonts-go and picom were inspected; the

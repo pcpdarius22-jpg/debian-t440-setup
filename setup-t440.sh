@@ -365,6 +365,9 @@ libfreetype-dev
 greetd
 tuigreet
 # Audio: PipeWire and realtime support
+# pipewire-audio is the Debian metapackage: wireplumber, pipewire-alsa,
+# pipewire-pulse and libspa-0.2-bluetooth (Bluetooth audio).
+pipewire-audio
 pipewire
 pipewire-alsa
 pipewire-pulse
@@ -410,10 +413,22 @@ install_packages() {
 
   DEBIAN_FRONTEND=noninteractive apt-get update
   # Keep existing configuration files when a package asks on a re-run.
-  DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
-    -o Dpkg::Options::=--force-confdef \
-    -o Dpkg::Options::=--force-confold \
-    install "${pkgs[@]}"
+  local apt_opts=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  if ! DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
+      "${apt_opts[@]}" install "${pkgs[@]}"; then
+    # One bad package name must not stop the whole install. Retry one by one
+    # and name the packages that really failed.
+    warn "The full package install failed. Retrying each package on its own ..."
+    local p failed=()
+    for p in "${pkgs[@]}"; do
+      DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
+        "${apt_opts[@]}" install "$p" || failed+=("$p")
+    done
+    if [ "${#failed[@]}" -gt 0 ]; then
+      warn "These packages could not be installed: ${failed[*]}"
+      warn "The script continues with the other steps. Read the apt errors above."
+    fi
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -786,15 +801,38 @@ ensure_swap() {
   fi
 
   info "Creating /swapfile of $((need / 1024 / 1024)) MiB on / ..."
-  fallocate -l "$need" /swapfile || dd if=/dev/zero of=/swapfile bs=1M count="$((need / 1024 / 1024))" status=none
-  chmod 600 /swapfile
-  mkswap /swapfile >/dev/null
-  swapon /swapfile
+  if ! create_swapfile "$need" "$((need / 1024 / 1024))"; then
+    warn "Could not create and activate /swapfile. Swap was NOT changed. Check free space and 'dmesg' by hand."
+    return 0
+  fi
   backup_file /etc/fstab
   if ! grep -qE '^[[:space:]]*/swapfile[[:space:]]' /etc/fstab; then
     printf '/swapfile none swap sw 0 0\n' >> /etc/fstab
   fi
   info "/swapfile created and added to /etc/fstab"
+}
+
+# Create /swapfile (bytes, and the same size in MiB), run mkswap and swapon.
+# fallocate is fast, but on some filesystems swapon rejects a preallocated
+# file ("swapfile has holes"). In that case, make the file again with dd.
+# The kernel's swapon(8) and the Debian wiki "Swap" page call dd with
+# /dev/zero the portable way to create a swap file.
+create_swapfile() {
+  local bytes="$1" mib="$2"
+  rm -f /swapfile
+  if fallocate -l "$bytes" /swapfile 2>/dev/null; then
+    chmod 600 /swapfile
+    if mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile 2>/dev/null; then
+      return 0
+    fi
+    warn "The kernel refused the fallocate file (it may contain holes). Recreating /swapfile with dd, this takes a while ..."
+  fi
+  rm -f /swapfile
+  dd if=/dev/zero of=/swapfile bs=1M count="$mib" status=none || { rm -f /swapfile; return 1; }
+  chmod 600 /swapfile
+  mkswap /swapfile >/dev/null || { rm -f /swapfile; return 1; }
+  swapon /swapfile || { rm -f /swapfile; return 1; }
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -939,7 +977,7 @@ check_all() {
   for p in $(printf '%s\n' "${HW_PKGS[@]}" | sort -u); do
     check "hardware package: $p" pkg_installed "$p"
   done
-  for p in pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber \
+  for p in pipewire-audio pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber \
            rtkit ardour hydrogen audacity calf-plugins lsp-plugins \
            x42-plugins zam-plugins tlp thermald zram-tools; do
     check "package: $p" pkg_installed "$p"
@@ -949,6 +987,10 @@ check_all() {
   check "service enabled: tlp" systemctl is-enabled --quiet tlp.service
   check "service enabled: thermald" systemctl is-enabled --quiet thermald.service
   check "service enabled: zramswap" systemctl is-enabled --quiet zramswap.service
+  # greetd is not checked here: it starts only after the reboot.
+  check "service active: tlp" systemctl is-active --quiet tlp.service
+  check "service active: thermald" systemctl is-active --quiet thermald.service
+  check "service active: zramswap" systemctl is-active --quiet zramswap.service
   if $ROOT_IS_SSD; then
     check "timer enabled: fstrim.timer" systemctl is-enabled --quiet fstrim.timer
   fi
