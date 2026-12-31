@@ -377,37 +377,62 @@ and the NixOS modules in your rice.
 
 ## What I verified and what I could not verify
 
-Verified here (in the build environment, not on the laptop):
+Tested on **2026-12-31** inside a real **Debian 13 (trixie) amd64** root
+filesystem (the official Debian 13 container image), not on the laptop.
+These things ran for real there: `apt-get` installed all packages from the
+Debian mirrors; the script built `sxwm`, `sxbar` and `st` from the pinned
+sources; it downloaded the Plan 9 cursor theme and Neko (SHA-256 OK); it
+wrote every config file; it ran `update-grub`; it enabled the services.
 
-- `bash -n` and `shellcheck` (v0.12.0) pass with no warnings on
-  `setup-t440.sh`, and `sh -n` / `shellcheck -s sh` pass on all shell
-  scripts in `files/system/`.
-- Every Debian package name in the script was checked on
-  packages.debian.org for **trixie**. This found that `dmenu` is only a
-  virtual package in trixie, so the script installs `suckless-tools`
-  (provider of `/usr/bin/dmenu`, `dmenu_run`, `dmenu_path`).
-- The Debian `dmenu_run` from `suckless-tools` 48-1+b1 was extracted and
-  read: it passes `"$@"` to `dmenu`, so `t440-menu` options work.
-- Debian `greetd` 0.10.3-4, `tuigreet` 0.9.1-5, `fonts-go`, `picom` 12.5-1
-  packages were extracted and checked; tuigreet `--help` confirms the flags
-  used; greetd's `postinst` creates the `_greetd` user; `firmware-iwlwifi`
-  contains the Intel Bluetooth firmware.
-- `sxbar` build path `/usr/local/share/sxbarc` was read from its Makefile.
-- `sxwm` parsing rules for `should_float` and key bindings were read from
-  `parser.c`; the config follows the pinned `default_sxwmrc`.
-- The Perl edit for `/etc/default/grub` was run twice on a sample file: the
-  parameters are added once and not duplicated.
-- The awk search for the `-rt-amd64` GRUB entry was tested on a sample
-  `grub.cfg`: it returns `1>2` for the realtime entry in the example.
+A chroot has no running systemd, no block devices and only one mapped user,
+so a few **test-only helpers** (not in this project) were used inside it:
 
-Not verified here:
+- a small `LD_PRELOAD` shim so `chown` to system users does not fail in the
+  user namespace;
+- fake T440 hardware data in `/sys` and `/proc/cpuinfo` (Intel GPU, Intel
+  Wi-Fi, battery, SSD), so the Intel and SSD code paths ran;
+- a `systemctl` wrapper that turns `enable`/`is-enabled`/`list-unit-files`
+  into offline `systemctl --root=/` calls (the unit symlinks are real), a
+  `sysctl` wrapper (a container cannot write `/proc/sys`), and a `swapon`
+  wrapper that reports an 8 GiB swap partition;
+- a `grub-probe` shim, so `grub-mkconfig` could write a real
+  `/boot/grub/grub.cfg` with both kernels (normal and realtime).
 
-- The script was **not** run on a real Debian 13 laptop (this environment is
-  not Debian 13 and has no root). It has not installed a package, built
-  sxwm/sxbar/st, or booted the desktop.
-- The desktop, login screen, xclock corner position, Neko, picom, the
-  cursor, audio, suspend and the GRUB boot after reboot were **not** seen
-  running. Please run `sudo ./setup-t440.sh --check` after the first boot
-  and look at the result.
-- The third-party source downloads (sxwm, sxbar, st, Plan 9 cursor, Neko)
-  will be fetched at install time and need network access.
+Results on the final script, in a clean Debian 13 root filesystem:
+
+- `--dry-run`: shows the full plan and the detected hardware, changes nothing.
+- Install run from a fresh root filesystem: exit 0, "All checks passed."
+  (commands, files, packages, services, GRUB, swap).
+- Second run: "APT sources already include contrib, non-free and
+  non-free-firmware", "GRUB default is already the realtime kernel
+  (menu index 1>0)", no duplicated lines, exit 0.
+- `--check` after the install: exit 0. With `GRUB_DEFAULT="0"` forced by
+  hand, the check fails with "[FAIL] GRUB default entry is the realtime
+  kernel" and exit 1, as it should.
+- Swap logic with a fake stateful `swapon` in Debian 13 bash: 7 scenarios
+  passed. zram is not counted; an inactive `/swapfile` is turned on and
+  added to `/etc/fstab` once; a second run adds no duplicate line; a
+  `/swapfile` that is not a regular file is left alone; a too-small active
+  swap is reported; a failed `swapon` is reported and nothing changes.
+- `bash -n` and `shellcheck` 0.12.0 pass on `setup-t440.sh`; `sh -n` and
+  `shellcheck -s sh` pass on the scripts in `files/system/`.
+- Package names were checked on packages.debian.org for **trixie** (this
+  found that `dmenu` is virtual, so the script uses `suckless-tools`).
+  `dmenu_run`, greetd, tuigreet, fonts-go and picom were inspected; the
+  sxbar build path `/usr/local/share/sxbarc` was read from its Makefile;
+  the sxwm config was checked against `parser.c`.
+
+Not verified (needs the laptop):
+
+- The script was **not** run on the ThinkPad T440 itself, and it never
+  partitions a disk (by design).
+- A real boot with systemd as PID 1, the greetd/tuigreet login, the sxwm
+  desktop, xclock position, Neko, picom, cursor theme, audio, suspend to
+  RAM and the GRUB menu after reboot were **not** seen running.
+- Real `update-grub` ran against a simulated disk (`/dev/sda1`); your disk
+  and UEFI/BIOS setup may differ.
+- Creating a real 8 GiB `/swapfile` (fallocate, mkswap, swapon) was not
+  exercised; only the decision logic was.
+
+After the first reboot, run `sudo ./setup-t440.sh --check` and look at the
+result.

@@ -15,7 +15,10 @@
 #     kernel stays installed as a fallback in the GRUB "Advanced options" menu.
 #   * All output goes to the screen and to /var/log/setup-t440.log.
 
-set -euo pipefail
+set -Eeuo pipefail
+
+# On any unhandled failure, print the line number and the command.
+trap 'printf "\nERROR: command failed (exit %s) at line %s: %s\n" "$?" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 FILES="$SCRIPT_DIR/files"
@@ -245,6 +248,14 @@ detect_hardware() {
 # Step 1: APT non-free components
 # ---------------------------------------------------------------------------
 
+# True when a component list has contrib, non-free and non-free-firmware.
+components_complete() {
+  case " $1 " in *" contrib "*) ;; *) return 1 ;; esac
+  case " $1 " in *" non-free "*) ;; *) return 1 ;; esac
+  case " $1 " in *" non-free-firmware "*) ;; *) return 1 ;; esac
+  return 0
+}
+
 enable_nonfree() {
   say "Step 1: Enable contrib, non-free and non-free-firmware in APT"
   if $DRY_RUN; then
@@ -253,18 +264,27 @@ enable_nonfree() {
     return 0
   fi
 
-  local f before after changed=false
+  local f before after changed=false already=false need_fix line
   for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
     [ -f "$f" ] || continue
     case "$f" in
       *.sources)
-        # DEB822 format (the Debian 13 default).
+        # DEB822 format (the Debian 13 default). Check every Components line
+        # on its own: a file can have one line per suite (trixie, security).
         if grep -qE '^[[:space:]]*URIs:.*debian' "$f" && grep -qE '^[[:space:]]*Components:' "$f"; then
-          if grep -E '^[[:space:]]*Components:' "$f" | grep -vE 'contrib.*non-free|non-free.*contrib' >/dev/null; then
+          need_fix=false
+          while IFS= read -r line; do
+            if ! components_complete "$line"; then
+              need_fix=true
+            fi
+          done < <(sed -nE 's/^[[:space:]]*Components:[[:space:]]*//p' "$f")
+          if $need_fix; then
             backup_file "$f"
             sed -i -E '/^[[:space:]]*Components:/ s/.*/Components: main contrib non-free non-free-firmware/' "$f"
             info "Enabled non-free components in $f"
             changed=true
+          else
+            already=true
           fi
         fi
         ;;
@@ -289,6 +309,8 @@ enable_nonfree() {
           if [ "$before" != "$after" ]; then
             info "Enabled non-free components in $f"
             changed=true
+          else
+            already=true
           fi
         fi
         ;;
@@ -296,7 +318,11 @@ enable_nonfree() {
   done
 
   if ! $changed; then
-    warn "No APT source file was changed. Check /etc/apt/sources.list.d/ by hand. The install may fail if the non-free packages are not visible."
+    if $already; then
+      info "APT sources already include contrib, non-free and non-free-firmware."
+    else
+      warn "No Debian APT source file was found. Check /etc/apt/sources.list and /etc/apt/sources.list.d/ by hand. The install may fail if the non-free packages are not visible."
+    fi
   fi
 
   DEBIAN_FRONTEND=noninteractive apt-get update
@@ -383,7 +409,11 @@ install_packages() {
   fi
 
   DEBIAN_FRONTEND=noninteractive apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+  # Keep existing configuration files when a package asks on a re-run.
+  DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends \
+    -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold \
+    install "${pkgs[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -578,6 +608,35 @@ install_home_files() {
 # Step 7: Boot parameters and realtime kernel selection
 # ---------------------------------------------------------------------------
 
+# Print the GRUB menu index of the first realtime kernel entry.
+grub_rt_entry() {
+  [ -r /boot/grub/grub.cfg ] || return 1
+  # First match wins (GRUB lists the newest kernel first), so the choice
+  # stays the same when an older realtime kernel is also installed.
+  awk '
+    BEGIN { top = -1; subidx = -1; n = -1; in_sub = 0; found = "" }
+    found != "" { next }
+    /^}/ { in_sub = 0; next }
+    /^menuentry / {
+      top++
+      if (!in_sub && $0 ~ /-rt-amd64/ && $0 !~ /recovery mode/) found = top
+      next
+    }
+    /^submenu / { top++; subidx = top; in_sub = 1; n = -1; next }
+    in_sub && /^[[:space:]]+menuentry / {
+      n++
+      if ($0 ~ /-rt-amd64/ && $0 !~ /recovery mode/) found = subidx ">" n
+    }
+    END { if (found != "") print found }
+  ' /boot/grub/grub.cfg
+}
+
+# Print the GRUB_DEFAULT value from /etc/default/grub, without quotes.
+grub_default_value() {
+  [ -r /etc/default/grub ] || return 1
+  sed -nE 's/^GRUB_DEFAULT=["'\'']?([^"'\'']*)["'\'']?[[:space:]]*$/\1/p' /etc/default/grub | tail -n 1
+}
+
 configure_boot() {
   say "Step 7: Kernel parameters (GRUB) and realtime kernel selection"
 
@@ -617,25 +676,8 @@ configure_boot() {
   # Both kernels stay installed; the normal kernel remains in "Advanced options".
   if [ -r /boot/grub/grub.cfg ]; then
     local entry current
-    # First match wins (GRUB lists the newest kernel first), so the choice
-    # stays the same when an older realtime kernel is also installed.
-    entry="$(awk '
-      BEGIN { top = -1; subidx = -1; n = -1; in_sub = 0; found = "" }
-      found != "" { next }
-      /^}/ { in_sub = 0; next }
-      /^menuentry / {
-        top++
-        if (!in_sub && $0 ~ /-rt-amd64/ && $0 !~ /recovery mode/) found = top
-        next
-      }
-      /^submenu / { top++; subidx = top; in_sub = 1; n = -1; next }
-      in_sub && /^[[:space:]]+menuentry / {
-        n++
-        if ($0 ~ /-rt-amd64/ && $0 !~ /recovery mode/) found = subidx ">" n
-      }
-      END { if (found != "") print found }
-    ' /boot/grub/grub.cfg)"
-    current="$(sed -nE 's/^GRUB_DEFAULT=["'\'']?([^"'\'']*)["'\'']?[[:space:]]*$/\1/p' /etc/default/grub | tail -n 1)"
+    entry="$(grub_rt_entry || true)"
+    current="$(grub_default_value || true)"
 
     if [ -n "$entry" ]; then
       if [ "$current" = "$entry" ]; then
@@ -821,6 +863,21 @@ microcode_present() { pkg_installed intel-microcode || pkg_installed amd64-micro
 swap_enough() { [ "$(disk_swap_bytes)" -ge 8589934592 ]; }
 swappiness_ok() { [ "$(sysctl -n vm.swappiness 2>/dev/null || true)" = "100" ]; }
 greetd_uses_tuigreet() { grep -q 'tuigreet' /etc/greetd/config.toml; }
+grub_params_ok() {
+  [ -r /etc/default/grub ] || return 1
+  local value
+  value="$(sed -nE 's/^GRUB_CMDLINE_LINUX_DEFAULT="([^"]*)".*/\1/p' /etc/default/grub | tail -n 1)"
+  case " $value " in *" threadirqs "*) ;; *) return 1 ;; esac
+  case " $value " in *" snd_hda_intel.power_save=0 "*) ;; *) return 1 ;; esac
+  case " $value " in *" mem_sleep_default=deep "*) ;; *) return 1 ;; esac
+  return 0
+}
+grub_default_is_rt() {
+  local entry current
+  entry="$(grub_rt_entry || true)"
+  current="$(grub_default_value || true)"
+  [ -n "$entry" ] && [ "$current" = "$entry" ]
+}
 
 check() {
   local desc="$1"; shift
@@ -876,6 +933,8 @@ check_all() {
   check "CPU microcode package installed" microcode_present
   check "disk swap is at least 8 GiB (zram not counted)" swap_enough
   check "sysctl vm.swappiness = 100" swappiness_ok
+  check "GRUB kernel parameters present" grub_params_ok
+  check "GRUB default entry is the realtime kernel" grub_default_is_rt
 
   for p in $(printf '%s\n' "${HW_PKGS[@]}" | sort -u); do
     check "hardware package: $p" pkg_installed "$p"
