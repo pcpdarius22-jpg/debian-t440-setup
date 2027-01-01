@@ -856,7 +856,7 @@ configure_services() {
   run systemctl enable greetd.service
   run systemctl enable --now tlp.service
   run systemctl enable --now thermald.service
-  run systemctl enable zramswap.service
+  run systemctl enable --now zramswap.service
   if $ROOT_IS_SSD; then
     run systemctl enable --now fstrim.timer
   fi

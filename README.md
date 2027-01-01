@@ -396,12 +396,13 @@ and the NixOS modules in your rice.
 
 ## What I verified and what I could not verify
 
-Tested on **2026-12-31** inside a real **Debian 13 (trixie) amd64** root
-filesystem (the official Debian 13 container image), not on the laptop.
-These things ran for real there: `apt-get` installed all packages from the
-Debian mirrors; the script built `sxwm`, `sxbar` and `st` from the pinned
-sources; it downloaded the Plan 9 cursor theme and Neko (SHA-256 OK); it
-wrote every config file; it ran `update-grub`; it enabled the services.
+Tested on **2026-12-31 and 2027-01-01** inside a real **Debian 13 (trixie)
+amd64** root filesystem (the official Debian 13 container image), not on the
+laptop. These things ran for real there: `apt-get` installed all packages
+from the Debian mirrors; the script built `sxwm`, `sxbar` and `st` from the
+pinned sources; it downloaded the Plan 9 cursor theme and Neko (SHA-256 OK);
+it wrote every config file; it ran `update-grub`; it enabled and started the
+services.
 
 A chroot has no running systemd, no block devices and only one mapped user,
 so a few **test-only helpers** (not in this project) were used inside it:
@@ -417,34 +418,39 @@ so a few **test-only helpers** (not in this project) were used inside it:
 - a `grub-probe` shim, so `grub-mkconfig` could write a real
   `/boot/grub/grub.cfg` with both kernels (normal and realtime).
 
-Results on the script at commit `df85cf0` (the chroot was not set up again
-for the small changes after it: `pipewire-audio`, the `dd` fallback for the
-swap file, the one-by-one package retry, and the active-service checks):
+Results on the script from **2027-01-01** (fresh Debian 13 root filesystem,
+same test-only shims as above; the `systemctl` shim now also keeps a fake
+active state for `--now` / `is-active`, and the `swapon` shim checks the real
+`SWAPSPACE2` header written by `mkswap`):
 
-- `--dry-run`: shows the full plan and the detected hardware, changes nothing.
-- Install run from a fresh root filesystem: exit 0, "All checks passed."
-  (commands, files, packages, services, GRUB, swap).
-- Second run: "APT sources already include contrib, non-free and
-  non-free-firmware", "GRUB default is already the realtime kernel
-  (menu index 1>0)", no duplicated lines, exit 0.
-- `--check` after the install: exit 0. With `GRUB_DEFAULT="0"` forced by
-  hand, the check fails with "[FAIL] GRUB default entry is the realtime
-  kernel" and exit 1, as it should.
-- Swap logic with a fake stateful `swapon` in Debian 13 bash: 7 scenarios
-  passed. zram is not counted; an inactive `/swapfile` is turned on and
-  added to `/etc/fstab` once; a second run adds no duplicate line; a
-  `/swapfile` that is not a regular file is left alone; a too-small active
-  swap is reported; a failed `swapon` is reported and nothing changes.
+- Install run: exit 0, "All checks passed." `pipewire-audio` 1.4.2-1 and
+  `libspa-0.2-bluetooth` (Bluetooth audio) were installed from the Debian
+  mirrors by real `apt-get`.
+- Swap file `dd` fallback ran for real: the fake disk swap was 7 GiB, the
+  `swapon` shim refused the `fallocate` file once, the script printed the
+  warning and deleted it, then created a 1 GiB `/swapfile` with real `dd`
+  and real `mkswap`. The shim accepted it only after it found the
+  `SWAPSPACE2` header. The file is mode 600, size 1073741824, and
+  `/etc/fstab` has one `/swapfile` line. `--check` then passed with 8 GiB.
+- The active-service check found a real bug: the script enabled `zramswap`
+  but did not start it, so `[FAIL] service active: zramswap` appeared.
+  The script now runs `systemctl enable --now zramswap.service`. After that,
+  the install run and the second run both pass with all checks OK.
+- Second run: "Disk swap is already 8192 MiB: OK", "GRUB default is already
+  the realtime kernel (menu index 1>0)", no duplicated lines, exit 0.
+- `--check` after the install: exit 0. With the fake active state of `tlp`
+  removed, it prints `[FAIL] service active: tlp` and exits 1. With
+  `GRUB_DEFAULT="0"` forced by hand (earlier test), it fails on the GRUB
+  check and exits 1.
+- Package retry: a copy of the script with one extra bad package name was
+  run with real `apt-get`. The full install failed, the script retried each
+  package on its own, printed `These packages could not be installed:
+  t440-no-such-package`, installed all other packages, and finished with
+  exit 0 and all checks passed.
+- Earlier results on commit `df85cf0` still stand: `--dry-run`, idempotent
+  re-run, and the 7 swap state scenarios with a fake stateful `swapon`.
 - `bash -n` and `shellcheck` 0.12.0 pass on `setup-t440.sh`; `sh -n` and
   `shellcheck -s sh` pass on the scripts in `files/system/`.
-- `pipewire-audio` was checked on packages.debian.org for **trixie**
-  (version 1.4.2-1). It depends on `libspa-0.2-bluetooth`, `pipewire-alsa`,
-  `pipewire-pulse` and `wireplumber`, and conflicts with `pulseaudio`.
-- After the last edits, `bash -n` and `shellcheck` pass again. The swap
-  file fallback was tested in plain bash with fake `fallocate`, `dd`,
-  `mkswap` and `swapon`: fallocate works; fallocate file refused, then dd
-  works; fallocate file refused and dd refused, then the file is removed
-  and nothing else changes.
 - Package names were checked on packages.debian.org for **trixie** (this
   found that `dmenu` is virtual, so the script uses `suckless-tools`).
   `dmenu_run`, greetd, tuigreet, fonts-go and picom were inspected; the
@@ -460,8 +466,9 @@ Not verified (needs the laptop):
   RAM and the GRUB menu after reboot were **not** seen running.
 - Real `update-grub` ran against a simulated disk (`/dev/sda1`); your disk
   and UEFI/BIOS setup may differ.
-- Creating a real 8 GiB `/swapfile` (fallocate, mkswap, swapon) was not
-  exercised; only the decision logic was.
+- The kernel `swapon` call on a new swap file was not exercised on a real
+  kernel. In the chroot, real `fallocate`, `dd` and `mkswap` made the file,
+  but a test shim stood in for `swapon` and the disk swap partition.
 
 After the first reboot, run `sudo ./setup-t440.sh --check` and look at the
 result.
