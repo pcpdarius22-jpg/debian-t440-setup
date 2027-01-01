@@ -1,0 +1,8 @@
+#!/bin/sh
+# Kernel postinst hook: runs after zz-update-grub when a kernel is installed.
+# Make the realtime kernel the default GRUB entry again (a normal kernel
+# update can be newer and take the "1>0" place in the GRUB menu).
+# The argument from the kernel postinst (the kernel version) is not needed.
+set -eu
+[ -x /usr/local/sbin/t440-grub-rt-default ] || exit 0
+/usr/local/sbin/t440-grub-rt-default || true

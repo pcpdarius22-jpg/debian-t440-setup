@@ -8,6 +8,8 @@ It builds the same desktop you had in the NixOS configuration
 the **Plan 9 cursor**, the **Neko cat**, Go Mono font, Unix-art wallpapers,
 a `greetd` + `tuigreet` login screen, an 8 GB disk swap, zram, TLP,
 thermald, PipeWire with the ESI U22 XT rules, and the realtime kernel.
+It also sets up a basic safety net: daily automatic security updates,
+persistent logs, disk health monitoring, firmware update checks and time sync.
 
 ## What it does not do
 
@@ -78,6 +80,8 @@ Source: Debian Wiki "SourcesList" and "Firmware".
 - **Music tools**: `ardour`, `hydrogen`, `audacity`, `calf-plugins`,
   `lsp-plugins`, `x42-plugins`, `zam-plugins`.
 - **Laptop**: `tlp`, `thermald`, `zram-tools`, `smartmontools`.
+- **System health**: `unattended-upgrades` (daily automatic updates),
+  `systemd-timesyncd` (clock sync), `fwupd` (firmware update checks).
 - **Kernel**: `linux-image-rt-amd64` (the realtime kernel).
 
 On Debian 13, `dmenu` is a virtual package. The real package is
@@ -169,6 +173,11 @@ System files:
 | `/etc/default/zramswap` | `files/system/zramswap` |
 | `/etc/NetworkManager/conf.d/50-t440-wifi-powersave.conf` | `files/system/50-t440-wifi-powersave.conf` |
 | `/usr/local/share/sxbarc` | `files/config/sxbarc` |
+| `/etc/apt/apt.conf.d/20auto-upgrades` | `files/system/20auto-upgrades` |
+| `/etc/systemd/journald.conf.d/50-t440.conf` | `files/system/50-t440-journald.conf` |
+| `/etc/smartd.conf` | `files/system/smartd.conf` |
+| `/usr/local/sbin/t440-grub-rt-default` | `files/system/t440-grub-rt-default` |
+| `/etc/kernel/postinst.d/zzz-t440-rt-default` | `files/system/zzz-t440-rt-default` |
 
 User files (for the user who ran `sudo`):
 
@@ -245,6 +254,14 @@ On a second run the script checks `GRUB_DEFAULT` first. If it already points
 to the realtime kernel, it does not change the file or run `update-grub` again.
 It picks the first realtime entry in the menu (the newest kernel).
 
+GRUB looks up the entry by position (`1>0`). If a normal kernel update
+installs a kernel newer than the realtime kernel, `1>0` would point to the
+normal kernel again. To prevent that, the script installs a small kernel
+post-install hook (`/etc/kernel/postinst.d/zzz-t440-rt-default`). After every
+kernel install or update it runs `/usr/local/sbin/t440-grub-rt-default`, which
+sets `GRUB_DEFAULT` back to the first realtime entry and runs `update-grub`
+only when the value changed.
+
 ### Step 8 - Swap
 
 Goal: 8 GiB of disk swap, in addition to zram.
@@ -268,7 +285,7 @@ Goal: 8 GiB of disk swap, in addition to zram.
 - Hibernation is not configured on purpose: a failed resume is a common way
   to lose a working system.
 
-### Step 9 - Services
+### Step 9 - Services and system health
 
 Enables `greetd`, `tlp`, `thermald`, `zramswap`, `rtkit-daemon`, and
 `fstrim.timer` (SSD only). Adds your user to the `audio` group. Applies
@@ -276,9 +293,33 @@ Enables `greetd`, `tlp`, `thermald`, `zramswap`, `rtkit-daemon`, and
 Intel graphics (Haswell needs i965, not iHD). If `/etc/environment` is
 missing, the script creates it.
 
-`--check` tests that `tlp`, `thermald` and `zramswap` are enabled and
-active. It does not test `greetd` yet, because `greetd` starts after the
-first reboot.
+System health (the safety net):
+
+- **Automatic updates**: `unattended-upgrades` is installed and
+  `/etc/apt/apt.conf.d/20auto-upgrades` turns on daily unattended upgrades.
+  Debian's default `/etc/apt/apt.conf.d/50unattended-upgrades` installs
+  security and stable updates. The script enables the timers
+  `apt-daily.timer` and `apt-daily-upgrade.timer`. It does **not** reboot
+  automatically and does **not** remove packages automatically.
+- **Persistent log**: `/etc/systemd/journald.conf.d/50-t440.conf` sets
+  `Storage=persistent` and `SystemMaxUse=200M`. The log survives a reboot, so
+  you can still read it after a problem. `systemd-journald` is restarted.
+- **Disk health**: `/etc/smartd.conf` watches all disks with `smartd`
+  (`DEVICESCAN`, standby disks are not woken). The service is
+  `smartmontools.service` on Debian 13 (alias `smartd.service`). Warnings go
+  to the system log and `root`.
+- **Firmware update checks**: `fwupd` is installed and
+  `fwupd-refresh.timer` checks LVFS once a day. It only checks, it does not
+  install. To see and install updates, on AC power: `sudo fwupdmgr refresh
+  --force`, `sudo fwupdmgr get-updates`, then `sudo fwupdmgr update`. A
+  firmware update needs a reboot. Do not start one on low battery.
+- **Time sync**: `systemd-timesyncd` is installed and enabled.
+
+`--check` tests that `tlp`, `thermald`, `zramswap` and `smartmontools` are
+enabled and active, that the daily upgrade and firmware timers are enabled,
+that automatic updates and the persistent log are configured, and that time
+sync is enabled. It does not test `greetd` yet, because `greetd` starts after
+the first reboot.
 
 ## Using the desktop
 
@@ -341,6 +382,9 @@ The GRUB kernel parameters are not duplicated (the script checks each word).
 - **Normal kernel again**: at boot choose "Advanced options for Debian
   GNU/Linux" and the normal kernel. Or edit `/etc/default/grub` and set
   `GRUB_DEFAULT=0`, then `sudo update-grub`.
+- **No automatic updates**: `sudo apt remove unattended-upgrades` (or set
+  `APT::Periodic::Unattended-Upgrade "0";` in
+  `/etc/apt/apt.conf.d/20auto-upgrades`).
 - **No greetd**: `sudo systemctl disable greetd`, then `sudo systemctl start
   getty@tty1` (or reboot). Then `startx` uses `~/.xinitrc` -> `sxwm-session`.
 - **Text rescue**: press `Ctrl+Alt+F2` for a text login, or add
@@ -451,6 +495,17 @@ active state for `--now` / `is-active`, and the `swapon` shim checks the real
   re-run, and the 7 swap state scenarios with a fake stateful `swapon`.
 - `bash -n` and `shellcheck` 0.12.0 pass on `setup-t440.sh`; `sh -n` and
   `shellcheck -s sh` pass on the scripts in `files/system/`.
+- System health additions on **2027-01-01** (same fresh chroot and shims,
+  real `apt-get`): `unattended-upgrades`, `systemd-timesyncd`, `fwupd` and
+  `smartmontools` installed from the Debian mirrors. Install run exit 0,
+  "All checks passed." The run found that the Debian 13 smartmontools unit is
+  `smartmontools.service`, not `smartd.service`; the script was fixed to use
+  it. The GRUB hook was tested by setting `GRUB_DEFAULT="0"` and running
+  `/etc/kernel/postinst.d/zzz-t440-rt-default`; it set `GRUB_DEFAULT="1>0"`
+  again and `update-grub` ran. `--dry-run` exit 0; `--check` exit 0 with all
+  new checks OK. `bash -n`, `sh -n` and `shellcheck` pass on the new scripts.
+  The timers were enabled through the test-only `systemctl` shim; real timer
+  firing and a real automatic update were not seen.
 - Package names were checked on packages.debian.org for **trixie** (this
   found that `dmenu` is virtual, so the script uses `suckless-tools`).
   `dmenu_run`, greetd, tuigreet, fonts-go and picom were inspected; the

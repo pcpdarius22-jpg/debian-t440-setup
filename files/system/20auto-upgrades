@@ -1,0 +1,7 @@
+// APT periodic settings for Debian 13.
+// Install security and stable updates automatically, once a day.
+// No automatic reboot and no automatic removal of packages.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Download-Upgradeable-Packages "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";

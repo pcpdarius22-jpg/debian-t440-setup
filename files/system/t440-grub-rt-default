@@ -1,0 +1,40 @@
+#!/bin/sh
+# t440-grub-rt-default - set GRUB_DEFAULT to the first *-rt-amd64 GRUB entry.
+# Used by setup-t440.sh and by the kernel postinst hook, so a normal kernel
+# update does not silently move the default back to the normal kernel.
+set -eu
+
+[ -r /boot/grub/grub.cfg ] || exit 0
+[ -r /etc/default/grub ] || exit 0
+
+entry=$(awk '
+  BEGIN { top = -1; subidx = -1; n = -1; in_sub = 0; found = "" }
+  found != "" { next }
+  /^}/ { in_sub = 0; next }
+  /^menuentry / {
+    top++
+    if (!in_sub && $0 ~ /-rt-amd64/ && $0 !~ /recovery mode/) found = top
+    next
+  }
+  /^submenu / { top++; subidx = top; in_sub = 1; n = -1; next }
+  in_sub && /^[[:space:]]+menuentry / {
+    n++
+    if ($0 ~ /-rt-amd64/ && $0 !~ /recovery mode/) found = subidx ">" n
+  }
+  END { if (found != "") print found }
+' /boot/grub/grub.cfg)
+
+[ -n "$entry" ] || exit 0
+
+current=$(sed -nE 's/^GRUB_DEFAULT=["'"'"']?([^"'"'"']*)["'"'"']?[[:space:]]*$/\1/p' /etc/default/grub | tail -n 1)
+[ "$current" = "$entry" ] && exit 0
+
+if grep -q '^GRUB_DEFAULT=' /etc/default/grub; then
+  sed -i -E "s|^GRUB_DEFAULT=.*|GRUB_DEFAULT=\"${entry}\"|" /etc/default/grub
+else
+  printf 'GRUB_DEFAULT="%s"\n' "$entry" >> /etc/default/grub
+fi
+
+if command -v update-grub >/dev/null 2>&1; then
+  update-grub >/dev/null
+fi

@@ -118,6 +118,8 @@ check_root_and_os() {
     system/50-t440-wifi-powersave.conf system/greetd.toml system/sxwm.desktop \
     system/sxwm-session system/xclock-place system/t440-menu system/audio-safe \
     system/xinitrc system/t440-audio \
+    system/20auto-upgrades system/50-t440-journald.conf system/smartd.conf \
+    system/t440-grub-rt-default system/zzz-t440-rt-default \
     wallpapers/unix-thinkpad-cat.png; do
     [ -r "$FILES/$f" ] || die "Missing file: $FILES/$f"
   done
@@ -391,6 +393,10 @@ tlp
 thermald
 zram-tools
 smartmontools
+# System health: automatic security updates, time sync, firmware checks
+unattended-upgrades
+systemd-timesyncd
+fwupd
 # Downloads and certificates
 curl
 ca-certificates
@@ -519,10 +525,11 @@ install_cursor_and_neko() {
 install_system_files() {
   say "Step 5: Install system configuration files"
 
-  run install -d -m 755 /usr/local/bin /usr/local/share /usr/share/xsessions
+  run install -d -m 755 /usr/local/bin /usr/local/sbin /usr/local/share /usr/share/xsessions
   run install -d -m 755 /etc/greetd /etc/pipewire/pipewire.conf.d \
     /etc/wireplumber/wireplumber.conf.d /etc/security/limits.d \
-    /etc/tlp.d /etc/sysctl.d /etc/default /etc/NetworkManager/conf.d
+    /etc/tlp.d /etc/sysctl.d /etc/default /etc/NetworkManager/conf.d \
+    /etc/systemd/journald.conf.d /etc/kernel/postinst.d
 
   # Session scripts
   run install -m 755 "$FILES/system/sxwm-session" /usr/local/bin/sxwm-session
@@ -566,6 +573,19 @@ install_system_files() {
   # sxbar reads its config from /usr/local/share/sxbarc (build-time path).
   backup_file /usr/local/share/sxbarc
   run install -m 644 "$FILES/config/sxbarc" /usr/local/share/sxbarc
+
+  # System health: automatic updates, persistent logs, disk health,
+  # firmware update checks, and the GRUB default after a kernel update.
+  backup_file /etc/apt/apt.conf.d/20auto-upgrades
+  run install -m 644 "$FILES/system/20auto-upgrades" /etc/apt/apt.conf.d/20auto-upgrades
+  backup_file /etc/systemd/journald.conf.d/50-t440.conf
+  run install -m 644 "$FILES/system/50-t440-journald.conf" /etc/systemd/journald.conf.d/50-t440.conf
+  backup_file /etc/smartd.conf
+  run install -m 644 "$FILES/system/smartd.conf" /etc/smartd.conf
+  backup_file /usr/local/sbin/t440-grub-rt-default
+  run install -m 755 "$FILES/system/t440-grub-rt-default" /usr/local/sbin/t440-grub-rt-default
+  backup_file /etc/kernel/postinst.d/zzz-t440-rt-default
+  run install -m 755 "$FILES/system/zzz-t440-rt-default" /etc/kernel/postinst.d/zzz-t440-rt-default
 }
 
 # ---------------------------------------------------------------------------
@@ -864,6 +884,17 @@ configure_services() {
     run systemctl enable --now rtkit-daemon.service || true
   fi
 
+  # System health: daily automatic updates, firmware update check, disk
+  # health monitor, and time sync (if systemd-timesyncd is installed).
+  run systemctl enable --now apt-daily.timer
+  run systemctl enable --now apt-daily-upgrade.timer
+  run systemctl enable --now fwupd-refresh.timer
+  run systemctl enable --now smartmontools.service
+  if systemctl list-unit-files systemd-timesyncd.service >/dev/null 2>&1; then
+    run systemctl enable --now systemd-timesyncd.service || true
+  fi
+  run systemctl restart systemd-journald || true
+
   # Realtime limits for the audio group.
   if getent group audio >/dev/null 2>&1; then
     run usermod -aG audio "$TARGET_USER"
@@ -916,6 +947,21 @@ grub_default_is_rt() {
   current="$(grub_default_value || true)"
   [ -n "$entry" ] && [ "$current" = "$entry" ]
 }
+unattended_ok() {
+  [ -r /etc/apt/apt.conf.d/20auto-upgrades ] || return 1
+  grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades || return 1
+  grep -q 'Update-Package-Lists "1"' /etc/apt/apt.conf.d/20auto-upgrades || return 1
+  [ -r /etc/apt/apt.conf.d/50unattended-upgrades ] || return 1
+}
+time_sync_ok() {
+  local unit
+  for unit in systemd-timesyncd.service chrony.service ntpsec.service ntp.service; do
+    if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
 
 check() {
   local desc="$1"; shift
@@ -949,6 +995,11 @@ check_all() {
     /etc/sysctl.d/99-t440.conf \
     /etc/default/zramswap \
     /etc/NetworkManager/conf.d/50-t440-wifi-powersave.conf \
+    /etc/apt/apt.conf.d/20auto-upgrades \
+    /etc/systemd/journald.conf.d/50-t440.conf \
+    /etc/smartd.conf \
+    /usr/local/sbin/t440-grub-rt-default \
+    /etc/kernel/postinst.d/zzz-t440-rt-default \
     /usr/share/fonts/fonts-go/Go-Mono.ttf \
     /usr/share/icons/plan9/cursors/left_ptr \
     /usr/share/icons/plan9/cursor.theme; do
@@ -973,13 +1024,17 @@ check_all() {
   check "sysctl vm.swappiness = 100" swappiness_ok
   check "GRUB kernel parameters present" grub_params_ok
   check "GRUB default entry is the realtime kernel" grub_default_is_rt
+  check "automatic security updates configured" unattended_ok
+  check "persistent system log configured" grep -q '^Storage=persistent' /etc/systemd/journald.conf.d/50-t440.conf
+  check "time sync enabled" time_sync_ok
 
   for p in $(printf '%s\n' "${HW_PKGS[@]}" | sort -u); do
     check "hardware package: $p" pkg_installed "$p"
   done
   for p in pipewire-audio pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber \
            rtkit ardour hydrogen audacity calf-plugins lsp-plugins \
-           x42-plugins zam-plugins tlp thermald zram-tools; do
+           x42-plugins zam-plugins tlp thermald zram-tools smartmontools \
+           unattended-upgrades fwupd; do
     check "package: $p" pkg_installed "$p"
   done
 
@@ -991,6 +1046,9 @@ check_all() {
   check "service active: tlp" systemctl is-active --quiet tlp.service
   check "service active: thermald" systemctl is-active --quiet thermald.service
   check "service active: zramswap" systemctl is-active --quiet zramswap.service
+  check "service active: smartmontools (smartd)" systemctl is-active --quiet smartmontools.service
+  check "timer enabled: apt-daily-upgrade.timer" systemctl is-enabled --quiet apt-daily-upgrade.timer
+  check "timer enabled: fwupd-refresh.timer" systemctl is-enabled --quiet fwupd-refresh.timer
   if $ROOT_IS_SSD; then
     check "timer enabled: fstrim.timer" systemctl is-enabled --quiet fstrim.timer
   fi
