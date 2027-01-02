@@ -43,6 +43,10 @@ sudo ./setup-t440.sh             # install everything
 sudo reboot
 ```
 
+If you have no `sudo`, run the script as root and name the user account:
+`TARGET_USER=yourname ./setup-t440.sh`. Without a name, the script uses the
+only normal user account it finds.
+
 After the reboot you see the **tuigreet** text login on VT 7 (also on the
 screen after boot). Log in -> sxwm starts. To check the result later:
 

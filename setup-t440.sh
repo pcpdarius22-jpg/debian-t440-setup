@@ -6,6 +6,9 @@
 #   sudo ./setup-t440.sh --dry-run  show the plan, change nothing
 #   sudo ./setup-t440.sh --check    verify the installed system, change nothing
 #
+# As root without sudo (SUDO_USER is empty), name the user to set up:
+#   TARGET_USER=yourname ./setup-t440.sh
+#
 # SAFETY:
 #   * This script NEVER partitions, formats, or wipes a disk.
 #   * It does not touch boot entries or the bootloader itself. It only adds
@@ -19,6 +22,14 @@ set -Eeuo pipefail
 
 # On any unhandled failure, print the line number and the command.
 trap 'printf "\nERROR: command failed (exit %s) at line %s: %s\n" "$?" "$LINENO" "$BASH_COMMAND" >&2' ERR
+
+# Close our end of the log pipe and wait, so tee writes the last lines
+# before the script exits.
+flush_log() {
+  exec 1>&- 2>&- || true
+  wait 2>/dev/null || true
+}
+trap flush_log EXIT
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 FILES="$SCRIPT_DIR/files"
@@ -42,7 +53,7 @@ NEKO_SHA256="23ec7e97a80f8d47ba485ef81b2518811496bcea073d465910a43e28b836fca7"
 
 DRY_RUN=false
 CHECK_ONLY=false
-TARGET_USER=""
+TARGET_USER="${TARGET_USER:-}"
 TARGET_GROUP=""
 TARGET_HOME=""
 GPU_INTEL=false
@@ -58,6 +69,7 @@ Usage:
   sudo ./setup-t440.sh            install packages and configuration
   sudo ./setup-t440.sh --dry-run  show every step, change nothing
   sudo ./setup-t440.sh --check    check the installed system, change nothing
+  TARGET_USER=name ./setup-t440.sh   run as root without sudo
   ./setup-t440.sh --help          show this text
 
 This script never partitions or formats a disk. Read README.md first.
@@ -77,6 +89,13 @@ run() {
   fi
 }
 
+# Like run, but a failure only warns and the script goes on.
+try_run() {
+  if ! run "$@"; then
+    warn "Command failed: $*"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
@@ -89,8 +108,39 @@ check_root_and_os() {
 
   local target="${SUDO_USER:-}"
   if [ -z "$target" ] || [ "$target" = "root" ]; then
-    die "Run it with sudo from your normal user account: sudo ./setup-t440.sh"
+    if [ -n "$TARGET_USER" ]; then
+      target="$TARGET_USER"
+    else
+      # No sudo: pick the normal user account (UID 1000..59999, real shell).
+      # If there are several, prefer one in the sudo or adm group.
+      local candidates=() admins=() u uid rest shell
+      while IFS=: read -r u _ uid _ _ rest shell; do
+        [ "$uid" -ge 1000 ] 2>/dev/null || continue
+        [ "$uid" -lt 60000 ] || continue
+        case "$shell" in ''|*/nologin|*/false) continue ;; esac
+        candidates+=("$u")
+      done < <(getent passwd)
+      if [ "${#candidates[@]}" -ne 1 ]; then
+        for u in "${candidates[@]}"; do
+          case " $(id -nG "$u" 2>/dev/null) " in
+            *" sudo "*|*" adm "*) admins+=("$u") ;;
+          esac
+        done
+        if [ "${#admins[@]}" -ge 1 ]; then
+          candidates=("${admins[@]}")
+        fi
+      fi
+      if [ "${#candidates[@]}" -eq 1 ]; then
+        target="${candidates[0]}"
+      else
+        die "No single normal user account found. Run as root with TARGET_USER=<name> ./setup-t440.sh, or install sudo and run: sudo ./setup-t440.sh"
+      fi
+    fi
   fi
+  if [ -z "$target" ] || [ "$target" = "root" ]; then
+    die "The target user must be a normal user account, not root: TARGET_USER=<name> ./setup-t440.sh"
+  fi
+  id "$target" >/dev/null 2>&1 || die "User not found: $target"
   TARGET_USER="$target"
   TARGET_GROUP="$(id -gn "$TARGET_USER")"
   TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
@@ -872,28 +922,30 @@ configure_services() {
   fi
   run install -d -o _greetd -g _greetd -m 750 /var/cache/tuigreet
 
-  run systemctl daemon-reload
-  run systemctl enable greetd.service
-  run systemctl enable --now tlp.service
-  run systemctl enable --now thermald.service
-  run systemctl enable --now zramswap.service
+  try_run systemctl daemon-reload
+  # greetd starts on the next boot, not now: starting it during an X
+  # session can fail or take over the display.
+  try_run systemctl enable greetd.service
+  try_run systemctl enable --now tlp.service
+  try_run systemctl enable --now thermald.service
+  try_run systemctl enable --now zramswap.service
   if $ROOT_IS_SSD; then
-    run systemctl enable --now fstrim.timer
+    try_run systemctl enable --now fstrim.timer
   fi
   if systemctl list-unit-files rtkit-daemon.service >/dev/null 2>&1; then
-    run systemctl enable --now rtkit-daemon.service || true
+    try_run systemctl enable --now rtkit-daemon.service
   fi
 
   # System health: daily automatic updates, firmware update check, disk
   # health monitor, and time sync (if systemd-timesyncd is installed).
-  run systemctl enable --now apt-daily.timer
-  run systemctl enable --now apt-daily-upgrade.timer
-  run systemctl enable --now fwupd-refresh.timer
-  run systemctl enable --now smartmontools.service
+  try_run systemctl enable --now apt-daily.timer
+  try_run systemctl enable --now apt-daily-upgrade.timer
+  try_run systemctl enable --now fwupd-refresh.timer
+  try_run systemctl enable --now smartmontools.service
   if systemctl list-unit-files systemd-timesyncd.service >/dev/null 2>&1; then
-    run systemctl enable --now systemd-timesyncd.service || true
+    try_run systemctl enable --now systemd-timesyncd.service
   fi
-  run systemctl restart systemd-journald || true
+  try_run systemctl restart systemd-journald
 
   # Realtime limits for the audio group.
   if getent group audio >/dev/null 2>&1; then
@@ -901,7 +953,7 @@ configure_services() {
   fi
 
   # Apply sysctl now (also applied at every boot).
-  run sysctl --system >/dev/null
+  try_run sysctl --system >/dev/null
 
   # VA-API driver name for Intel graphics: haswell needs i965, not iHD.
   if $GPU_INTEL; then
@@ -1087,8 +1139,7 @@ main() {
   detect_hardware
 
   if $CHECK_ONLY; then
-    check_all
-    exit $?
+    check_all || exit 1
   fi
 
   enable_nonfree
